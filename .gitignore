@@ -1,32 +1,34 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
+# .NET
+bin/
+obj/
+*.user
+.vs/
 
-# Test binary, built with `go test -c`
-*.test
+# Build / publish output
+[Pp]ublish/
+artifacts/
 
-# Code coverage profiles and other test artifacts
-*.out
-coverage.*
-*.coverprofile
-profile.cov
+# Test results
+TestResults/
+*.trx
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# Python (worker)
+__pycache__/
+*.pyc
+.venv/
 
-# Go workspace file
-go.work
-go.work.sum
+# Baked asset libraries and scratch (never commit game assets)
+asset-library/
+*.blend1
+work/
+tmp/
 
-# env file
-.env
+# Third-party clones (e.g. io_object_mu, GPL) - not vendored into this repo
+external/
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# Local validation scratch + renders
+.validation/
+
+# Editor
+.idea/
+*.swp

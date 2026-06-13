@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KspShipViewer.Api/KspShipViewer.Api.csproj" />
+    <Project Path="src/KspShipViewer.Core/KspShipViewer.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KspShipViewer.Api.Tests/KspShipViewer.Api.Tests.csproj" />
+    <Project Path="tests/KspShipViewer.Core.Tests/KspShipViewer.Core.Tests.csproj" />
+  </Folder>
+</Solution>
