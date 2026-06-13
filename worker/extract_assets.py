@@ -23,7 +23,6 @@ asset-library/). Never commit or redistribute game assets.
 """
 
 import argparse
-import json
 import os
 import shutil
 import sys
@@ -132,8 +131,7 @@ def main():
 
     if args.catalog and os.path.isfile(args.catalog):
         print(f"loading catalog {args.catalog}")
-        with open(args.catalog, "r", encoding="utf-8") as handle:
-            catalog = json.load(handle)
+        catalog, _version = build_catalog.load_catalog(args.catalog)
     else:
         print(f"building catalog from {gamedata}")
         catalog = build_catalog.build(gamedata)
@@ -154,9 +152,8 @@ def main():
 
     print("rebuilding local catalog from the mirror...")
     local = build_catalog.build(mirror_gamedata)
-    with open(out_catalog, "w", encoding="utf-8") as handle:
-        json.dump(local, handle, indent=1)
-    print(f"wrote {out_catalog} with {len(local)} parts")
+    version = build_catalog.write_catalog(out_catalog, local)
+    print(f"wrote {out_catalog} with {len(local)} parts (version {version[:12]})")
 
 
 if __name__ == "__main__":

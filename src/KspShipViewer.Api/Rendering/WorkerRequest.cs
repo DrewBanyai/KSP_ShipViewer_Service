@@ -39,6 +39,8 @@ namespace KspShipViewer.Api.Rendering
                     Mirror = new[] { part.MirrorScale.X, part.MirrorScale.Y, part.MirrorScale.Z },
                     Variant = part.VariantName,
                     Deployed = part.Deployed,
+                    ServoPosition = part.ServoPosition is { } sp ? new[] { sp.X, sp.Y, sp.Z } : null,
+                    ServoRotation = part.ServoRotation is { } sr ? new[] { sr.X, sr.Y, sr.Z, sr.W } : null,
                 }).ToList(),
                 Render = new WorkerRenderSettings
                 {
@@ -74,6 +76,8 @@ namespace KspShipViewer.Api.Rendering
         public double[] Mirror { get; set; } = { 1, 1, 1 };
         public string? Variant { get; set; }
         public bool Deployed { get; set; }
+        public double[]? ServoPosition { get; set; }
+        public double[]? ServoRotation { get; set; }
     }
 
     public sealed class WorkerRenderSettings

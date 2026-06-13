@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -13,7 +14,7 @@ namespace KspShipViewer.Api.Tests
     /// <summary>Produces deterministic solid-color PNG tiles so the endpoint can be tested without Blender.</summary>
     public sealed class FakeVesselRenderer : IVesselRenderer
     {
-        public Task<IReadOnlyList<RenderedView>> RenderAsync(
+        public Task<VesselRenderResult> RenderAsync(
             RenderJob job, RenderOptions options, CancellationToken cancellationToken)
         {
             var cameras = CameraViewResolver.Resolve(options);
@@ -21,7 +22,8 @@ namespace KspShipViewer.Api.Tests
             foreach (var camera in cameras)
                 views.Add(new RenderedView(camera.Name, CreateTile(options.Width, options.Height)));
 
-            return Task.FromResult<IReadOnlyList<RenderedView>>(views);
+            var result = new VesselRenderResult(views, Array.Empty<string>(), Array.Empty<string>());
+            return Task.FromResult(result);
         }
 
         private static byte[] CreateTile(int width, int height)

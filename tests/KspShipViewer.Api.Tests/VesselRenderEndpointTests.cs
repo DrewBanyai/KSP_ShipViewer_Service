@@ -42,7 +42,7 @@ namespace KspShipViewer.Api.Tests
             var client = _factory.CreateClient();
 
             var response = await client.PostAsync(
-                "/v1/vessels/render?layout=sheet&views=front,side,top,iso&width=64&height=64", VesselBody());
+                "/v1/vessels/render?layout=sheet&views=front,side,top,iso&width=64&height=64&wait=30", VesselBody());
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
@@ -61,7 +61,7 @@ namespace KspShipViewer.Api.Tests
             var client = _factory.CreateClient();
 
             var response = await client.PostAsync(
-                "/v1/vessels/render?layout=separate&views=front,side&width=64&height=64", VesselBody());
+                "/v1/vessels/render?layout=separate&views=front,side&width=64&height=64&wait=30", VesselBody());
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var payload = await response.Content.ReadFromJsonAsync<RenderResponseDto>();
@@ -69,6 +69,7 @@ namespace KspShipViewer.Api.Tests
             Assert.NotNull(payload);
             Assert.Equal(2, payload!.Views.Length);
             Assert.Null(payload.Sheet);
+            Assert.False(payload.Partial);
         }
 
         [Fact]
@@ -77,7 +78,7 @@ namespace KspShipViewer.Api.Tests
             var client = _factory.CreateClient();
 
             var response = await client.PostAsync(
-                "/v1/vessels/render?layout=both&angles=6&width=48&height=48", VesselBody());
+                "/v1/vessels/render?layout=both&angles=6&width=48&height=48&wait=30", VesselBody());
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var payload = await response.Content.ReadFromJsonAsync<RenderResponseDto>();
@@ -85,6 +86,51 @@ namespace KspShipViewer.Api.Tests
             Assert.NotNull(payload);
             Assert.Equal(6, payload!.Views.Length);
             Assert.NotNull(payload.Sheet);
+        }
+
+        [Fact]
+        public async Task Submit_Without_Wait_Returns_202_With_Poll_Url()
+        {
+            var client = _factory.CreateClient();
+
+            var response = await client.PostAsync(
+                "/v1/vessels/render?layout=separate&views=front,side&width=64&height=64", VesselBody());
+
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            var accepted = await response.Content.ReadFromJsonAsync<JobAcceptedDto>();
+
+            Assert.NotNull(accepted);
+            Assert.False(string.IsNullOrWhiteSpace(accepted!.JobId));
+            Assert.Equal($"/v1/jobs/{accepted.JobId}", accepted.StatusUrl);
+        }
+
+        [Fact]
+        public async Task Polling_Job_Eventually_Returns_Rendered_Views()
+        {
+            var client = _factory.CreateClient();
+
+            var submit = await client.PostAsync(
+                "/v1/vessels/render?layout=separate&views=front,side&width=64&height=64", VesselBody());
+            Assert.Equal(HttpStatusCode.Accepted, submit.StatusCode);
+            var accepted = await submit.Content.ReadFromJsonAsync<JobAcceptedDto>();
+
+            // Long-poll the job to completion.
+            var poll = await client.GetAsync($"/v1/jobs/{accepted!.JobId}?wait=30");
+
+            Assert.Equal(HttpStatusCode.OK, poll.StatusCode);
+            var payload = await poll.Content.ReadFromJsonAsync<RenderResponseDto>();
+            Assert.NotNull(payload);
+            Assert.Equal(2, payload!.Views.Length);
+        }
+
+        [Fact]
+        public async Task Unknown_Job_Returns_NotFound()
+        {
+            var client = _factory.CreateClient();
+
+            var response = await client.GetAsync("/v1/jobs/does-not-exist");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         }
 
         [Fact]
@@ -98,16 +144,56 @@ namespace KspShipViewer.Api.Tests
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         }
 
+        [Fact]
+        public async Task Liveness_Always_Returns_Ok()
+        {
+            var client = _factory.CreateClient();
+
+            var response = await client.GetAsync("/health");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task Readiness_Returns_503_When_Renderer_Not_Configured()
+        {
+            // The test host runs in Pool mode with no Blender configured, so the pool stays dormant
+            // and readiness reports unavailable even though the fake renderer can serve requests.
+            var client = _factory.CreateClient();
+
+            var response = await client.GetAsync("/health/ready");
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            var payload = await response.Content.ReadFromJsonAsync<ReadinessDto>();
+            Assert.NotNull(payload);
+            Assert.False(payload!.Ready);
+        }
+
         private sealed class RenderResponseDto
         {
             public EncodedImageDto[] Views { get; set; } = Array.Empty<EncodedImageDto>();
             public EncodedImageDto? Sheet { get; set; }
+            public bool Partial { get; set; }
+        }
+
+        private sealed class JobAcceptedDto
+        {
+            public string JobId { get; set; } = string.Empty;
+            public string Status { get; set; } = string.Empty;
+            public string StatusUrl { get; set; } = string.Empty;
         }
 
         private sealed class EncodedImageDto
         {
             public string Name { get; set; } = string.Empty;
             public string Base64 { get; set; } = string.Empty;
+        }
+
+        private sealed class ReadinessDto
+        {
+            public bool Ready { get; set; }
+            public bool Configured { get; set; }
+            public string Detail { get; set; } = string.Empty;
         }
     }
 }

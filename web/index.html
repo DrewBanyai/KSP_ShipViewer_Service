@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>KSP Ship Viewer — test client</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #141a24; --panel2: #1b2330; --edge: #2a3546;
+    --text: #e6edf3; --muted: #93a1b1; --accent: #4f9cff; --accent2: #2d7dff;
+    --ok: #3fb950; --warn: #d29922; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  header {
+    padding: 18px 24px; border-bottom: 1px solid var(--edge);
+    background: linear-gradient(180deg, #121826, #0d121b);
+  }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .wrap { display: grid; grid-template-columns: 380px 1fr; gap: 20px; padding: 20px 24px; align-items: start; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], input[type=number], select, textarea {
+    width: 100%; background: var(--panel2); color: var(--text);
+    border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; font: inherit;
+  }
+  textarea { resize: vertical; min-height: 120px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  .drop {
+    border: 1.5px dashed var(--edge); border-radius: 10px; padding: 18px; text-align: center;
+    color: var(--muted); cursor: pointer; transition: .15s; background: var(--panel2);
+  }
+  .drop.hover { border-color: var(--accent); color: var(--text); background: #1c2940; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: flex; align-items: center; gap: 5px; background: var(--panel2); border: 1px solid var(--edge);
+    padding: 5px 9px; border-radius: 999px; font-size: 12px; cursor: pointer; user-select: none; }
+  .chip input { accent-color: var(--accent); }
+  button {
+    margin-top: 14px; width: 100%; background: var(--accent2); color: white; border: 0;
+    border-radius: 8px; padding: 11px; font: 600 14px/1 inherit; cursor: pointer;
+  }
+  button:hover { background: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { margin-top: 12px; font-size: 13px; min-height: 20px; }
+  .status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 14px; color: var(--muted); font-size: 12px; }
+  .meta b { color: var(--text); font-weight: 600; }
+  .badge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }
+  .badge.ok { background: rgba(63,185,80,.15); color: var(--ok); }
+  .badge.warn { background: rgba(210,153,34,.15); color: var(--warn); }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .tile { background: var(--panel2); border: 1px solid var(--edge); border-radius: 10px; overflow: hidden; }
+  .tile .cap { padding: 7px 10px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--edge);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tile .cap .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile a.dl { color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  .tile a.dl:hover { text-decoration: underline; }
+  .tile a.view { display: block; }
+  .tile img { display: block; width: 100%; height: auto;
+    background-image: linear-gradient(45deg,#1a2230 25%,transparent 25%),linear-gradient(-45deg,#1a2230 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#1a2230 75%),linear-gradient(-45deg,transparent 75%,#1a2230 75%);
+    background-size: 18px 18px; background-position: 0 0,0 9px,9px -9px,-9px 0; }
+  .empty { color: var(--muted); text-align: center; padding: 60px 20px; }
+  .partlist { margin: 8px 0 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--warn); max-height: 120px; overflow: auto; }
+  code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>KSP Ship Viewer — test client</h1>
+  <p>Posts a vessel ConfigNode to the render service and shows the images. Simulates a deployed site calling the API cross-origin.</p>
+</header>
+
+<div class="wrap">
+  <div class="panel">
+    <h2>Request</h2>
+
+    <label>API base URL</label>
+    <input id="apiBase" type="text" value="http://localhost:8080" />
+
+    <label>Vessel file (drag &amp; drop or click)</label>
+    <div id="drop" class="drop">Drop a vessel <code>.txt</code> / craft file here, or click to browse</div>
+    <input id="file" type="file" accept=".txt,.craft,.cfg,text/plain" style="display:none" />
+
+    <label>…or paste the ConfigNode</label>
+    <textarea id="body" placeholder="VESSEL&#10;{&#10;  name = My Ship&#10;  PART&#10;  { ... }&#10;}"></textarea>
+
+    <div class="row">
+      <div>
+        <label>Layout</label>
+        <select id="layout">
+          <option value="both" selected>both (sheet + views)</option>
+          <option value="separate">separate (views)</option>
+          <option value="sheet">sheet (single image)</option>
+        </select>
+      </div>
+      <div>
+        <label>Format</label>
+        <select id="format">
+          <option value="png" selected>png</option>
+          <option value="webp">webp</option>
+        </select>
+      </div>
+    </div>
+
+    <label>Views</label>
+    <div class="chips" id="views">
+      <label class="chip"><input type="checkbox" value="front" checked> front</label>
+      <label class="chip"><input type="checkbox" value="side" checked> side</label>
+      <label class="chip"><input type="checkbox" value="top" checked> top</label>
+      <label class="chip"><input type="checkbox" value="iso" checked> iso</label>
+    </div>
+
+    <div class="row">
+      <div><label>Width</label><input id="width" type="number" value="640" min="64" max="2048" /></div>
+      <div><label>Height</label><input id="height" type="number" value="640" min="64" max="2048" /></div>
+    </div>
+
+    <div class="row">
+      <div><label>Background</label><input id="background" type="text" value="transparent" /></div>
+      <div><label>Wait (s)</label><input id="wait" type="number" value="60" min="0" max="60" /></div>
+    </div>
+
+    <button id="go" disabled>Render vessel</button>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Result</h2>
+    <div id="meta" class="meta"></div>
+    <div id="out"><div class="empty">No render yet — submit a vessel on the left.</div></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status"), metaEl = $("meta"), outEl = $("out"), goBtn = $("go");
+
+function setStatus(msg, kind) {
+  const colors = { ok: "var(--ok)", err: "var(--err)", warn: "var(--warn)", info: "var(--accent)" };
+  statusEl.innerHTML = msg ? `<span class="dot" style="background:${colors[kind] || "var(--muted)"}"></span>${msg}` : "";
+}
+function refreshGo() { goBtn.disabled = $("body").value.trim().length === 0; }
+
+// --- vessel input: file picker, drag & drop, paste -------------------------------------------
+const drop = $("drop"), fileInput = $("file");
+drop.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => fileInput.files[0] && readFile(fileInput.files[0]));
+["dragenter", "dragover"].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add("hover"); }));
+["dragleave", "drop"].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove("hover"); }));
+drop.addEventListener("drop", ev => ev.dataTransfer.files[0] && readFile(ev.dataTransfer.files[0]));
+function readFile(f) {
+  const r = new FileReader();
+  r.onload = () => { $("body").value = r.result; drop.textContent = `Loaded: ${f.name} (${(f.size/1024).toFixed(1)} KB)`; refreshGo(); };
+  r.readAsText(f);
+}
+$("body").addEventListener("input", refreshGo);
+
+function selectedViews() {
+  return [...$("views").querySelectorAll("input:checked")].map(c => c.value).join(",");
+}
+function buildQuery() {
+  const p = new URLSearchParams();
+  p.set("layout", $("layout").value);
+  p.set("format", $("format").value);
+  p.set("width", $("width").value);
+  p.set("height", $("height").value);
+  p.set("background", $("background").value || "transparent");
+  const v = selectedViews(); if (v) p.set("views", v);
+  const w = parseInt($("wait").value, 10); if (w > 0) p.set("wait", w);
+  return p.toString();
+}
+
+// --- submit + async job handling -------------------------------------------------------------
+goBtn.addEventListener("click", run);
+async function run() {
+  const base = $("apiBase").value.replace(/\/+$/, "");
+  goBtn.disabled = true; metaEl.innerHTML = ""; outEl.innerHTML = "";
+  setStatus("Submitting render…", "info");
+  const t0 = performance.now();
+  try {
+    let res = await fetch(`${base}/v1/vessels/render?${buildQuery()}`, {
+      method: "POST", headers: { "Content-Type": "text/plain" }, body: $("body").value,
+    });
+
+    // 202 => queued; poll the job until it finishes (or fails).
+    if (res.status === 202) {
+      const job = await res.json();
+      setStatus(`Queued (job ${job.jobId}) — polling…`, "info");
+      res = await pollJob(base, job.jobId);
+    }
+
+    const ms = Math.round(performance.now() - t0);
+    if (!res.ok) return await showError(res, ms);
+    await showResult(res, base, ms);
+  } catch (err) {
+    setStatus(`Network error: ${err.message}. Is the API at ${base} reachable, and is this origin allowed by CORS?`, "err");
+  } finally {
+    refreshGo();
+  }
+}
+
+async function pollJob(base, jobId) {
+  // Long-poll the status endpoint; it returns 200 (done) or 202 (still running).
+  for (let i = 0; i < 60; i++) {
+    const res = await fetch(`${base}/v1/jobs/${encodeURIComponent(jobId)}?wait=10`);
+    if (res.status !== 202) return res;
+    setStatus(`Rendering… (poll ${i + 1})`, "info");
+  }
+  throw new Error("Timed out waiting for the render job.");
+}
+
+async function showError(res, ms) {
+  let detail = "";
+  try { const j = await res.json(); detail = j.message || j.detail || JSON.stringify(j); }
+  catch { detail = await res.text(); }
+  const hints = {
+    400: "Bad request — the body is empty or not a valid vessel ConfigNode.",
+    401: "Unauthorized — the API requires an X-Api-Key header.",
+    413: "Payload too large — the vessel file exceeds the configured body cap.",
+    422: "Some parts are not in the catalog.",
+    429: "Rate limited — too many requests; wait and retry.",
+    503: "Service unavailable — Blender/catalog not ready, or the queue is full.",
+  };
+  setStatus(`HTTP ${res.status} (${ms} ms). ${hints[res.status] || ""} ${detail}`, "err");
+}
+
+async function showResult(res, base, ms) {
+  revokeGalleryUrls();
+  const ctype = res.headers.get("content-type") || "";
+  if (ctype.includes("application/json")) {
+    const data = await res.json();
+    const vessel = data.vesselName || data.vesselId || "(unnamed)";
+    const ext = extFromType(data.contentType);
+    const stem = safeName(vessel);
+    renderMeta({ vessel, ms, partial: data.partial, missing: data.missingParts, skipped: data.skippedParts });
+    const imgs = [];
+    if (data.sheet)
+      imgs.push({ name: "contact sheet", src: base64Url(data.sheet.base64, data.contentType), file: `${stem}_sheet.${ext}` });
+    (data.views || []).forEach(v =>
+      imgs.push({ name: v.name, src: base64Url(v.base64, data.contentType), file: `${stem}_${safeName(v.name)}.${ext}` }));
+    renderGallery(imgs);
+  } else {
+    // layout=sheet returns a raw image; partial info comes back via headers.
+    const blob = await res.blob();
+    const ext = extFromType(ctype) || ($("format").value === "webp" ? "webp" : "png");
+    renderMeta({
+      vessel: "(image)", ms,
+      partial: res.headers.get("x-partial-render") === "true",
+      missing: (res.headers.get("x-missing-parts") || "").split(",").filter(Boolean),
+      skipped: (res.headers.get("x-skipped-parts") || "").split(",").filter(Boolean),
+    });
+    renderGallery([{ name: "contact sheet", src: trackUrl(URL.createObjectURL(blob)), file: `vessel_sheet.${ext}` }]);
+  }
+  setStatus(`Done in ${ms} ms. Use the Download link on each image for the full-resolution file.`, "ok");
+}
+
+function extFromType(t) {
+  if (!t) return "";
+  if (t.includes("webp")) return "webp";
+  if (t.includes("png")) return "png";
+  return "";
+}
+function safeName(s) { return String(s).trim().replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "vessel"; }
+
+function renderMeta({ vessel, ms, partial, missing, skipped }) {
+  const badge = partial ? `<span class="badge warn">partial</span>` : `<span class="badge ok">complete</span>`;
+  metaEl.innerHTML = `<span>Vessel: <b>${escapeHtml(vessel)}</b></span><span>Time: <b>${ms} ms</b></span><span>${badge}</span>`;
+  const lists = [];
+  if (missing && missing.length) lists.push(`<div class="partlist"><b>Missing (${missing.length}):</b> ${missing.map(escapeHtml).join(", ")}</div>`);
+  if (skipped && skipped.length) lists.push(`<div class="partlist"><b>Skipped (${skipped.length}):</b> ${skipped.map(escapeHtml).join(", ")}</div>`);
+  if (lists.length) metaEl.insertAdjacentHTML("beforeend", `<div style="flex-basis:100%">${lists.join("")}</div>`);
+}
+
+// Browsers block top-level navigation to data: URLs (the click would open an empty
+// about:blank#blocked tab), so render every image from a blob: object URL instead,
+// which is valid for both opening in a new tab and downloading.
+let galleryUrls = [];
+function trackUrl(url) { galleryUrls.push(url); return url; }
+function revokeGalleryUrls() { galleryUrls.forEach(URL.revokeObjectURL); galleryUrls = []; }
+function base64Url(b64, contentType) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  return trackUrl(URL.createObjectURL(new Blob([bytes], { type: contentType || "image/png" })));
+}
+
+function renderGallery(images) {
+  outEl.innerHTML = images.length
+    ? `<div class="gallery">${images.map(i => `
+        <div class="tile">
+          <a class="view" href="${i.src}" target="_blank" rel="noopener" title="Open full size">
+            <img src="${i.src}" alt="${escapeHtml(i.name)}">
+          </a>
+          <div class="cap">
+            <span class="name">${escapeHtml(i.name)}</span>
+            <a class="dl" href="${i.src}" download="${escapeHtml(i.file)}">Download</a>
+          </div>
+        </div>`).join("")}</div>`
+    : `<div class="empty">No images were produced (all parts missing or skipped?).</div>`;
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+refreshGo();
+</script>
+</body>
+</html>

@@ -43,5 +43,17 @@ namespace KspShipViewer.Core.Rendering
 
         /// <summary>True when a deployable module (solar panel, antenna) is saved EXTENDED.</summary>
         public bool Deployed { get; set; }
+
+        /// <summary>
+        /// For a Breaking Ground robotic part, the saved local position of its moving servo
+        /// transform (KSP/Unity space); <c>null</c> for non-servo parts. KSP persists the joint's
+        /// exact pose (already accounting for launch offset, inversion and presets), so the worker
+        /// applies it directly rather than deriving it from a target angle/extension.
+        /// </summary>
+        public Vector3d? ServoPosition { get; set; }
+
+        /// <summary>The saved local rotation of the servo transform (KSP/Unity space), paired with
+        /// <see cref="ServoPosition"/>; <c>null</c> when the part has no robotic servo.</summary>
+        public QuaternionD? ServoRotation { get; set; }
     }
 }

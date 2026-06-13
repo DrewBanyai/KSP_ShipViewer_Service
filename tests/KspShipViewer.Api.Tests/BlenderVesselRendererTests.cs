@@ -12,8 +12,10 @@ namespace KspShipViewer.Api.Tests
         [Fact]
         public async Task Throws_When_Blender_Not_Configured()
         {
+            var options = Options.Create(new BlenderOptions());
             var renderer = new BlenderVesselRenderer(
-                Options.Create(new BlenderOptions()),
+                new OneShotBlenderExecutor(options, NullLogger<OneShotBlenderExecutor>.Instance),
+                options,
                 NullLogger<BlenderVesselRenderer>.Instance);
 
             var job = new RenderJob();

@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,9 +12,9 @@ using Microsoft.Extensions.Options;
 namespace KspShipViewer.Api.Rendering
 {
     /// <summary>
-    /// Renders a vessel by invoking Blender in background mode against the worker script.
-    /// The C# side is responsible only for marshalling the request, launching the process,
-    /// and collecting the produced images; all geometry/material work lives in the Python worker.
+    /// Renders a vessel through Blender. This class owns request marshalling and result/image
+    /// handling; how the worker is actually run (a fresh cold process or a warm pool) is delegated
+    /// to an <see cref="IBlenderExecutor"/>, keeping execution strategy swappable.
     /// </summary>
     public sealed class BlenderVesselRenderer : IVesselRenderer
     {
@@ -26,16 +24,21 @@ namespace KspShipViewer.Api.Rendering
             PropertyNameCaseInsensitive = true,
         };
 
+        private readonly IBlenderExecutor _executor;
         private readonly BlenderOptions _options;
         private readonly ILogger<BlenderVesselRenderer> _logger;
 
-        public BlenderVesselRenderer(IOptions<BlenderOptions> options, ILogger<BlenderVesselRenderer> logger)
+        public BlenderVesselRenderer(
+            IBlenderExecutor executor,
+            IOptions<BlenderOptions> options,
+            ILogger<BlenderVesselRenderer> logger)
         {
+            _executor = executor;
             _options = options.Value;
             _logger = logger;
         }
 
-        public async Task<IReadOnlyList<RenderedView>> RenderAsync(
+        public async Task<VesselRenderResult> RenderAsync(
             RenderJob job,
             RenderOptions options,
             CancellationToken cancellationToken)
@@ -52,7 +55,8 @@ namespace KspShipViewer.Api.Rendering
                 var resultPath = Path.Combine(workDir, "result.json");
                 await File.WriteAllTextAsync(requestPath, JsonSerializer.Serialize(request, JsonOptions), cancellationToken);
 
-                await RunBlenderAsync(requestPath, resultPath, workDir, cancellationToken);
+                var blenderJob = new BlenderJob(Guid.NewGuid().ToString("N"), requestPath, resultPath, workDir);
+                await _executor.ExecuteAsync(blenderJob, cancellationToken);
 
                 var result = await ReadResultAsync(resultPath, cancellationToken);
 
@@ -76,7 +80,8 @@ namespace KspShipViewer.Api.Rendering
                         string.Join(", ", result.MissingParts), string.Join(", ", result.SkippedParts));
                 }
 
-                return await ReadViewsAsync(result, workDir, cancellationToken);
+                var views = await ReadViewsAsync(result, workDir, cancellationToken);
+                return new VesselRenderResult(views, result.MissingParts, result.SkippedParts);
             }
             finally
             {
@@ -89,10 +94,6 @@ namespace KspShipViewer.Api.Rendering
             if (string.IsNullOrWhiteSpace(_options.ExecutablePath) || !File.Exists(_options.ExecutablePath))
                 throw new RendererNotConfiguredException(
                     "Blender executable is not configured. Set Blender:ExecutablePath to a valid Blender install.");
-
-            if (!File.Exists(_options.RenderScriptPath))
-                throw new RendererNotConfiguredException(
-                    $"Render worker script not found at '{_options.RenderScriptPath}'.");
 
             if (string.IsNullOrWhiteSpace(_options.CatalogPath) || !File.Exists(_options.CatalogPath))
                 throw new RendererNotConfiguredException(
@@ -112,66 +113,6 @@ namespace KspShipViewer.Api.Rendering
             var dir = Path.Combine(root, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             return dir;
-        }
-
-        private async Task RunBlenderAsync(string requestPath, string resultPath, string workDir, CancellationToken cancellationToken)
-        {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = _options.ExecutablePath,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-
-            startInfo.ArgumentList.Add("--background");
-            startInfo.ArgumentList.Add("--python");
-            startInfo.ArgumentList.Add(_options.RenderScriptPath);
-            startInfo.ArgumentList.Add("--");
-            startInfo.ArgumentList.Add("--request");
-            startInfo.ArgumentList.Add(requestPath);
-            startInfo.ArgumentList.Add("--result");
-            startInfo.ArgumentList.Add(resultPath);
-            startInfo.ArgumentList.Add("--out");
-            startInfo.ArgumentList.Add(workDir);
-            startInfo.ArgumentList.Add("--catalog");
-            startInfo.ArgumentList.Add(_options.CatalogPath);
-            startInfo.ArgumentList.Add("--mu-lib");
-            startInfo.ArgumentList.Add(_options.MuReaderPath);
-
-            using var process = new Process { StartInfo = startInfo };
-            var stdout = new StringBuilder();
-            var stderr = new StringBuilder();
-            process.OutputDataReceived += (_, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
-            process.ErrorDataReceived += (_, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
-
-            if (!process.Start())
-                throw new RenderFailedException("Failed to start the Blender process.");
-
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(_options.TimeoutSeconds));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-
-            try
-            {
-                await process.WaitForExitAsync(linkedCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                TryKill(process);
-                throw new RenderFailedException(
-                    $"Blender render timed out after {_options.TimeoutSeconds}s.");
-            }
-
-            if (process.ExitCode != 0)
-            {
-                _logger.LogError("Blender exited with {ExitCode}. stdout: {StdOut} stderr: {StdErr}",
-                    process.ExitCode, stdout.ToString(), stderr.ToString());
-                throw new RenderFailedException($"Blender exited with code {process.ExitCode}.");
-            }
         }
 
         private static async Task<WorkerResult> ReadResultAsync(string resultPath, CancellationToken cancellationToken)
@@ -199,19 +140,6 @@ namespace KspShipViewer.Api.Rendering
             }
 
             return views;
-        }
-
-        private static void TryKill(Process process)
-        {
-            try
-            {
-                if (!process.HasExited)
-                    process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // Best effort; the process may have already exited.
-            }
         }
 
         private static void TryDeleteDirectory(string dir)

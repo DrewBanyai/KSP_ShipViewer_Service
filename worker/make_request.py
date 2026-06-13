@@ -18,11 +18,48 @@ def normalize_name(raw):
 
 
 def is_deployed(part):
-    # Solar panels / antennas store their deploy state in their module node.
+    # Deploy state lives in different module types / fields (mirrors C# RenderJobBuilder):
+    #   ModuleDeployable* (solar/antenna): deployState = EXTENDED
+    #   ModuleWheelDeployment (legs/gear):  stateString = Deployed
+    #   ModuleAnimateGeneric (Klaw, etc.):  animTime near 1
     for module in ksp_cfg.child_nodes(part, "MODULE"):
         if ksp_cfg.node_value(module, "deployState") == "EXTENDED":
             return True
+        if ksp_cfg.node_value(module, "stateString") == "Deployed":
+            return True
+        if ksp_cfg.node_value(module, "name") == "ModuleAnimateGeneric":
+            try:
+                if float(ksp_cfg.node_value(module, "animTime", "0") or "0") >= 0.5:
+                    return True
+            except ValueError:
+                pass
     return False
+
+
+_SERVO_MODULES = ("ModuleRoboticServoPiston", "ModuleRoboticServoHinge",
+                  "ModuleRoboticRotationServo", "ModuleRoboticServoRotor")
+
+
+def servo_transform(part):
+    # Breaking Ground servo joint pose, as (position[3], rotation[4]) in KSP/Unity space,
+    # or (None, None). Mirrors C# RenderJobBuilder.ResolveServoTransform.
+    for module in ksp_cfg.child_nodes(part, "MODULE"):
+        if ksp_cfg.node_value(module, "name") not in _SERVO_MODULES:
+            continue
+        pos = _floats(ksp_cfg.node_value(module, "servoTransformPosition"), 3)
+        rot = _floats(ksp_cfg.node_value(module, "servoTransformRotation"), 4)
+        return (pos, rot) if pos and rot else (None, None)
+    return (None, None)
+
+
+def _floats(text, count):
+    if not text:
+        return None
+    try:
+        values = [float(p.strip()) for p in text.split(",")]
+    except ValueError:
+        return None
+    return values if len(values) == count else None
 
 
 def vec(text, fallback, count):
@@ -45,6 +82,7 @@ def main():
 
     parts = []
     for index, part in enumerate(ksp_cfg.child_nodes(root, "PART")):
+        servo_pos, servo_rot = servo_transform(part)
         parts.append({
             "index": index,
             "parent": int(ksp_cfg.node_value(part, "parent", "-1") or "-1"),
@@ -54,6 +92,8 @@ def main():
             "mirror": vec(ksp_cfg.node_value(part, "mirror"), (1, 1, 1), 3),
             "variant": ksp_cfg.node_value(part, "moduleVariantName"),
             "deployed": is_deployed(part),
+            "servoPosition": servo_pos,
+            "servoRotation": servo_rot,
         })
 
     request = {

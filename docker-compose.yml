@@ -1,0 +1,46 @@
+# Local "deployed" topology: the API in one container, a static web client served from
+# another origin (so browser CORS is genuinely exercised), talking over the Docker network.
+#
+#   docker compose up --build
+#   open http://localhost:8081   (web client) -> calls http://localhost:8080 (API)
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      # Your extracted KSP assets (read-only). The catalog is rebuilt against this path.
+      - ./asset-library/GameData:/assets/GameData:ro
+      # The standalone io_object_mu reader (mu.py) -- third-party, mounted not vendored.
+      - ./external/io_object_mu:/mu:ro
+      # Generated catalog + scratch; survives restarts so the catalog is built once.
+      - catalog-data:/data
+    environment:
+      # Allow the web client's origin through CORS (matches the web service port below).
+      Cors__AllowedOrigins__0: "http://localhost:8081"
+      # Cap request bodies (vessel files are small); flip rate limiting on to taste.
+      Limits__MaxRequestBodyBytes: "5000000"
+      # Headless rendering: CPU Cycles is reliable without a GPU. Raise samples for quality.
+      KSPSV_RENDER_ENGINE: "CYCLES"
+      KSPSV_CYCLES_SAMPLES: "48"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "8081:80"
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+
+volumes:
+  catalog-data:

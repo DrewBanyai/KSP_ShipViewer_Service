@@ -18,6 +18,25 @@ namespace KspShipViewer.Api.Rendering
         public RenderFailedException(string message) : base(message)
         {
         }
+
+        public RenderFailedException(string message, Exception innerException) : base(message, innerException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Thrown when the warm worker pool's bounded queue is full and cannot accept more work, so the
+    /// caller should back off and retry (HTTP 503).
+    /// </summary>
+    public sealed class RenderQueueFullException : Exception
+    {
+        public RenderQueueFullException(int maxQueueLength)
+            : base($"The render queue is full ({maxQueueLength} jobs waiting). Try again shortly.")
+        {
+            MaxQueueLength = maxQueueLength;
+        }
+
+        public int MaxQueueLength { get; }
     }
 
     /// <summary>Thrown when one or more parts could not be resolved against the baked catalog.</summary>

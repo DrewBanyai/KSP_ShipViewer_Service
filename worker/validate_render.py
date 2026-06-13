@@ -16,22 +16,12 @@ import json
 import os
 import sys
 
-from mathutils import Matrix
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.append(HERE)
 
 import bpy  # noqa: E402
 import mu_build  # noqa: E402
 import build_catalog  # noqa: E402
-import ksp_transform  # noqa: E402
-
-DEFAULT_VIEWS = [
-    {"name": "front", "azimuth": 0, "elevation": 0},
-    {"name": "side", "azimuth": 90, "elevation": 0},
-    {"name": "top", "azimuth": 0, "elevation": 89},
-    {"name": "iso", "azimuth": 35, "elevation": 25},
-]
 
 
 def parse_args(argv):
@@ -61,7 +51,7 @@ def main():
     if "mu" in args:
         _root, created = mu_build.load_mu(mu_reader, args["mu"], "part", material, deployed=True)
         print(f"[validate] built {len(created)} mesh object(s)")
-        mu_build.render_views(DEFAULT_VIEWS, out_dir, created)
+        mu_build.render_views(mu_build.DEFAULT_VIEWS, out_dir, created)
         return
 
     with open(args["request"], "r", encoding="utf-8") as handle:
@@ -74,34 +64,12 @@ def main():
     catalog = {name: full[name] for name in needed if name in full}
     print(f"[validate] catalog resolved {len(catalog)}/{len(needed)} names")
 
-    mesh_objects = []
-    missing = []
-    for part in parts:
-        entry = catalog.get(part["name"])
-        if entry is None:
-            missing.append(part["name"])
-            continue
-        part_root = bpy.data.objects.new(f"{part['name']}_{part['index']}", None)
-        bpy.context.collection.objects.link(part_root)
-        part_root.matrix_world = ksp_transform.part_world_matrix(
-            part["position"], part["rotation"], part["mirror"]
-        )
-        for model in entry["models"]:
-            if not os.path.isfile(model["path"]):
-                continue
-            child_root, created = mu_build.load_mu(
-                mu_reader, model["path"], part["name"], material, part.get("deployed", False)
-            )
-            child_root.parent = part_root
-            child_root.matrix_local = (
-                ksp_transform.part_world_matrix(model["position"], [0, 0, 0, 1], [1, 1, 1])
-                @ Matrix.Scale(entry.get("rescale", 1.0), 4)
-            )
-            mesh_objects.extend(created)
-
-    views = request.get("render", {}).get("views") or DEFAULT_VIEWS
-    mu_build.render_views(views, out_dir, mesh_objects)
-    print(f"[validate] missing parts: {missing}")
+    # Render through the exact production path so validation matches the worker.
+    result = mu_build.render_request(
+        parts, request.get("render", {}), catalog, mu_reader, material, out_dir
+    )
+    print(f"[validate] missing parts: {result['missingParts']}")
+    print(f"[validate] skipped parts: {result['skippedParts']}")
 
 
 if __name__ == "__main__":

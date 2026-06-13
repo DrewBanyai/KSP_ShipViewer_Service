@@ -1,0 +1,25 @@
+# Keep the build context tiny: heavy/local-only dirs are bind-mounted at runtime,
+# never baked into the image.
+asset-library/
+external/
+.validation/
+work/
+tmp/
+
+# Build output
+**/bin/
+**/obj/
+[Pp]ublish/
+artifacts/
+TestResults/
+*.trx
+
+# VCS / editor / python scratch
+.git/
+.idea/
+.vs/
+**/__pycache__/
+*.pyc
+
+# The web client is served by its own nginx container, not the API image.
+web/

@@ -12,6 +12,16 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 import ksp_assets
+import ksp_transform
+
+
+# Default camera set used when a request does not specify its own views.
+DEFAULT_VIEWS = [
+    {"name": "front", "azimuth": 0, "elevation": 0},
+    {"name": "side", "azimuth": 90, "elevation": 0},
+    {"name": "top", "azimuth": 0, "elevation": 89},
+    {"name": "iso", "azimuth": 35, "elevation": 25},
+]
 
 
 def import_reader(mu_lib_path):
@@ -82,6 +92,24 @@ def build_materials(mu, mu_dir, fallback, texture_override=None):
 def _local_matrix(transform):
     pos = Vector(transform.localPosition)
     rot = Quaternion(transform.localRotation)
+    scl = Vector(transform.localScale)
+    return Matrix.Translation(pos) @ rot.to_matrix().to_4x4() @ Matrix.Diagonal((scl.x, scl.y, scl.z, 1.0))
+
+
+def _servo_local(servo, transform):
+    """Local matrix for a Breaking Ground servo joint posed to its saved KSP state.
+
+    KSP persists the moving joint's exact local position+rotation (servoTransformPosition/
+    servoTransformRotation, Unity space), which already bakes in launch offset, inversion
+    and presets -- so we replace the prefab joint pose with it rather than reconstructing
+    the motion from a target angle/extension. Unity->Blender conversion matches mu.py
+    (position (x,z,y); quaternion xyzw -> wxyz with the LH->RH sign flip). The prefab local
+    scale is preserved.
+    """
+    px, py, pz = servo["pos"]
+    rx, ry, rz, rw = servo["rot"]
+    pos = Vector((px, pz, py))
+    rot = Quaternion((rw, -rx, -rz, -ry))
     scl = Vector(transform.localScale)
     return Matrix.Translation(pos) @ rot.to_matrix().to_4x4() @ Matrix.Diagonal((scl.x, scl.y, scl.z, 1.0))
 
@@ -165,7 +193,8 @@ def _deployed_overrides(mu):
     return overrides
 
 
-def _build_recursive(muobj, parent_obj, materials, fallback, created, overrides=None, hide_names=None, force_identity=False):
+def _build_recursive(muobj, parent_obj, materials, fallback, created, overrides=None, hide_names=None,
+                     servo=None, force_identity=False):
     # Suppress shroud/fairing meshes (e.g. engine interstage fairings) and their
     # subtrees when the part has nothing attached below it (KSP hides them too).
     if hide_names and not force_identity and muobj.transform.name in hide_names:
@@ -178,6 +207,10 @@ def _build_recursive(muobj, parent_obj, materials, fallback, created, overrides=
         local = overrides[id(muobj)]
     else:
         local = _local_matrix(muobj.transform)
+    # Breaking Ground robotics: replace the moving joint's prefab pose with its saved KSP
+    # state so the piston/hinge/rotor (and its subtree) renders where it sits in-game.
+    if servo and not force_identity and muobj.transform.name == servo.get("transform"):
+        local = _servo_local(servo, muobj.transform)
     mesh_data = getattr(muobj, "shared_mesh", None)
     # Only objects with a MeshRenderer are drawn; this skips collision-only meshes
     # (e.g. 'node_collider') that carry a mesh but no renderer.
@@ -221,27 +254,40 @@ def _build_recursive(muobj, parent_obj, materials, fallback, created, overrides=
     obj.matrix_local = local
 
     for child in muobj.children:
-        _build_recursive(child, obj, materials, fallback, created, overrides, hide_names)
+        _build_recursive(child, obj, materials, fallback, created, overrides, hide_names, servo)
 
 
-def load_mu(mu_reader, filepath, name, fallback_material, deployed=False, hide_names=None, texture_override=None):
+def _read_mu(mu_reader, filepath, cache):
+    """Parse a .mu, reusing the LRU cache when one is supplied. The parsed model is
+    immutable and read-only during build, so a cached instance is safe to share."""
+    if cache is not None:
+        return cache.get(mu_reader, filepath)
+    mu = mu_reader.Mu()
+    if mu.read(filepath) is None:
+        raise RuntimeError(f"Not a valid .mu file: {filepath}")
+    return mu
+
+
+def load_mu(mu_reader, filepath, name, fallback_material, deployed=False, hide_names=None,
+            texture_override=None, cache=None, servo=None):
     """Read a .mu and build a Blender object tree. Returns (root_empty, [mesh_objects]).
 
     Materials/textures are built from the .mu itself; fallback_material is used for
     submeshes whose texture can't be resolved. When deployed is True, animated parts
     (solar panels, antennas) are posed to their fully-extended state. hide_names lists
     mesh transform names to omit (e.g. an engine shroud with nothing attached below).
-    texture_override replaces the diffuse texture for an active part variant.
+    texture_override replaces the diffuse texture for an active part variant. cache is
+    an optional MuCache that skips re-parsing models already read by this worker. servo
+    poses a Breaking Ground robotic joint (piston extension / hinge-rotor angle).
     """
-    mu = mu_reader.Mu()
-    if mu.read(filepath) is None:
-        raise RuntimeError(f"Not a valid .mu file: {filepath}")
+    mu = _read_mu(mu_reader, filepath, cache)
     materials = build_materials(mu, os.path.dirname(os.path.abspath(filepath)), fallback_material, texture_override)
     overrides = _deployed_overrides(mu) if deployed else None
     root = bpy.data.objects.new(name, None)
     bpy.context.collection.objects.link(root)
     created = []
-    _build_recursive(mu.obj, root, materials, fallback_material, created, overrides, hide_names, force_identity=True)
+    _build_recursive(mu.obj, root, materials, fallback_material, created, overrides, hide_names,
+                     servo, force_identity=True)
     return root, created
 
 
@@ -350,12 +396,30 @@ def setup_world_and_light(background):
 
 def configure_engine(width, height, fmt="png"):
     scene = bpy.context.scene
-    for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "CYCLES"):
+
+    # EEVEE Next gives the best look but needs a GPU/GL context, which a headless
+    # container usually lacks. KSPSV_RENDER_ENGINE (e.g. "CYCLES") forces a specific
+    # engine; Cycles renders reliably on CPU with no display. Default keeps the
+    # original EEVEE-first preference for GPU hosts and local dev.
+    override = os.environ.get("KSPSV_RENDER_ENGINE", "").strip()
+    candidates = (override,) if override else ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "CYCLES")
+    for engine in candidates:
         try:
             scene.render.engine = engine
             break
         except TypeError:
             continue
+
+    if scene.render.engine == "CYCLES":
+        # CPU device + a low sample count keep headless renders fast and deterministic;
+        # the flat product lighting does not need many samples to converge.
+        try:
+            scene.cycles.device = "CPU"
+            scene.cycles.samples = max(1, int(os.environ.get("KSPSV_CYCLES_SAMPLES", "48")))
+            scene.cycles.use_denoising = True
+        except (AttributeError, TypeError):
+            pass
+
     scene.render.resolution_x = int(width)
     scene.render.resolution_y = int(height)
     scene.render.image_settings.file_format = "WEBP" if fmt == "webp" else "PNG"
@@ -390,3 +454,107 @@ def render_views(views, out_dir, mesh_objects, fmt="png", background="transparen
         bpy.ops.render.render(write_still=True)
         results.append({"name": view["name"], "file": filename})
     return results
+
+
+def assemble(parts, catalog, mu_reader, material, cache=None):
+    """Place every resolvable part into the current scene.
+
+    Returns (mesh_objects, missing, skipped):
+      missing - name absent from the catalog entirely.
+      skipped - in the catalog but no loadable .mu model (e.g. legacy .DAE/.mbm).
+
+    cache is an optional MuCache shared across parts so identical models parse once.
+    """
+    mesh_objects = []
+    missing = []
+    skipped = []
+    # Parts that are a parent of another part have something attached below them,
+    # so their engine/decoupler shroud should stay visible (KSP shows it then).
+    has_children = {p["parent"] for p in parts if p["parent"] != p["index"]}
+    for part in parts:
+        entry = catalog.get(part["name"])
+        if entry is None:
+            missing.append(part["name"])
+            continue
+
+        part_root = bpy.data.objects.new(f"{part['name']}_{part['index']}", None)
+        bpy.context.collection.objects.link(part_root)
+        part_root.matrix_world = ksp_transform.part_world_matrix(
+            part["position"], part["rotation"], part["mirror"]
+        )
+
+        # Hide geometry the active part variant disables (e.g. the Orange tank
+        # body on a BlackAndWhite tank) plus the shroud on a terminal part, and
+        # swap in the variant's diffuse texture when it overrides one.
+        #
+        # Mesh hiding falls back to the base variant so overlapping variant bodies
+        # never render together. The texture override is applied ONLY for an
+        # explicitly selected variant: when a save omits the variant (some parts
+        # store an empty moduleVariantName), the .mu's baked texture is the right
+        # default and forcing the base variant's swap would mis-skin the part.
+        hide = set()
+        texture_override = None
+        explicit_variant = part.get("variant")
+        active_variant = explicit_variant or entry.get("baseVariant")
+        if active_variant:
+            hide.update((entry.get("variantHidden") or {}).get(active_variant, []))
+        if explicit_variant:
+            texture_override = (entry.get("variantTextures") or {}).get(explicit_variant)
+        if part["index"] not in has_children:
+            hide.update(entry.get("jettison") or [])
+        hide_names = hide or None
+
+        # Breaking Ground robotics: pair the catalog's servo transform name with the
+        # saved joint pose from the request so the worker can place the moving joint.
+        servo = None
+        servo_cfg = entry.get("servo")
+        servo_pos = part.get("servoPosition")
+        servo_rot = part.get("servoRotation")
+        if servo_cfg and servo_cfg.get("transform") and servo_pos and servo_rot:
+            servo = {"transform": servo_cfg["transform"], "pos": servo_pos, "rot": servo_rot}
+
+        placed_any = False
+        for model in entry["models"]:
+            # The .mu reader only handles .mu; legacy formats are skipped, not fatal.
+            if os.path.splitext(model["path"])[1].lower() != ".mu" or not os.path.isfile(model["path"]):
+                continue
+            child_root, created = load_mu(
+                mu_reader, model["path"], part["name"], material,
+                part.get("deployed", False), hide_names, texture_override, cache, servo,
+            )
+            child_root.parent = part_root
+            # cfg MODEL offset is Unity-space; convert and apply rescale.
+            child_root.matrix_local = (
+                ksp_transform.part_world_matrix(model["position"], [0, 0, 0, 1], [1, 1, 1])
+                @ Matrix.Scale(entry.get("rescale", 1.0), 4)
+            )
+            mesh_objects.extend(created)
+            placed_any = True
+
+        if not placed_any:
+            skipped.append(part["name"])
+
+    return mesh_objects, missing, skipped
+
+
+def render_request(parts, settings, catalog, mu_reader, material, out_dir, cache=None):
+    """Configure the engine, assemble the vessel, and render the requested views.
+
+    Returns {views, missingParts, skippedParts, error}. error is always None here;
+    callers wrap this to capture unexpected failures. Shared by the one-shot worker
+    and the persistent worker so both render identically. cache is an optional MuCache
+    (used by the warm worker) that persists parsed models across jobs.
+    """
+    settings = settings or {}
+    fmt = settings.get("format", "png")
+    background = settings.get("background", "transparent")
+    configure_engine(settings.get("width", 512), settings.get("height", 512), fmt)
+
+    mesh_objects, missing, skipped = assemble(parts, catalog, mu_reader, material, cache)
+    result = {"views": [], "missingParts": missing, "skippedParts": skipped, "error": None}
+    if not mesh_objects:
+        return result
+
+    views = settings.get("views") or DEFAULT_VIEWS
+    result["views"] = render_views(views, out_dir, mesh_objects, fmt, background)
+    return result
