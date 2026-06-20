@@ -43,6 +43,13 @@ namespace KspShipViewer.Core.Rendering
         /// <summary><c>transparent</c> or a <c>#RRGGBB</c> hex color.</summary>
         public string Background { get; init; } = "transparent";
 
+        /// <summary>
+        /// When true the worker renders from each part's baked low-res GLB instead of its full .mu
+        /// models, trading fidelity for speed. Set by the fast render route and cached separately
+        /// from full-resolution renders. Parts without a baked LOD fall back to full resolution.
+        /// </summary>
+        public bool Lod { get; init; }
+
         public static readonly IReadOnlyList<string> DefaultViews =
             new[] { "front", "side", "top", "iso" };
     }

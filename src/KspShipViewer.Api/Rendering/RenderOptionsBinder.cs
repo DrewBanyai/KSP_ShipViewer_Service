@@ -12,7 +12,7 @@ namespace KspShipViewer.Api.Rendering
         private const int MaxDimension = 2048;
         private const int MaxTurntableAngles = 36;
 
-        public static RenderOptions FromQuery(IQueryCollection query)
+        public static RenderOptions FromQuery(IQueryCollection query, bool lod = false)
         {
             return new RenderOptions
             {
@@ -23,6 +23,7 @@ namespace KspShipViewer.Api.Rendering
                 Format = ParseFormat(query["format"]),
                 Layout = ParseLayout(query["layout"]),
                 Background = ParseBackground(query["background"]),
+                Lod = lod,
             };
         }
 

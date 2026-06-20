@@ -105,6 +105,8 @@ namespace KspShipViewer.Api.Rendering.Caching
             sb.Append(options.Width).Append('x').Append(options.Height).Append('|');
             sb.Append(options.Format).Append('|');
             sb.Append(options.Background).Append('|');
+            // Fast (LOD) and full renders of the same vessel are different images; key them apart.
+            sb.Append(options.Lod ? "lod" : "full").Append('|');
 
             // Layout is excluded: it only changes packaging (the sheet is composed from the same views).
             foreach (var camera in CameraViewResolver.Resolve(options))

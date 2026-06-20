@@ -132,6 +132,21 @@ namespace KspShipViewer.Api.Tests
             Assert.Null(cache.TryGet(job, new RenderOptions { Width = 128, Height = 128 }));
         }
 
+        [Fact]
+        public void Fast_And_Full_Renders_Produce_Different_Keys()
+        {
+            var catalog = new FakeCatalogIndex { Available = true };
+            catalog.Set("podMk1", "sigA");
+            var cache = NewCache(catalog);
+            var job = JobWith("podMk1");
+
+            cache.Store(job, new RenderOptions { Lod = false }, ResultWith());
+
+            // The fast (LOD) render of the same vessel is a different image; it must not hit the
+            // full-resolution cache entry.
+            Assert.Null(cache.TryGet(job, new RenderOptions { Lod = true }));
+        }
+
         private sealed class FakeCatalogIndex : ICatalogIndex
         {
             private readonly Dictionary<string, string> _signatures = new();

@@ -169,6 +169,25 @@ namespace KspShipViewer.Api.Tests
             Assert.False(payload!.Ready);
         }
 
+        [Fact]
+        public async Task Fast_Route_Returns_Composite_Image()
+        {
+            var client = _factory.CreateClient();
+
+            var response = await client.PostAsync(
+                "/v1/vessels/render/fast?layout=sheet&views=front,side,top,iso&width=64&height=64&wait=30", VesselBody());
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
+
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            using var image = Image.Load<Rgba32>(bytes);
+
+            // Four 64px views tile into a 2x2 grid, identical packaging to the full route.
+            Assert.Equal(128, image.Width);
+            Assert.Equal(128, image.Height);
+        }
+
         private sealed class RenderResponseDto
         {
             public EncodedImageDto[] Views { get; set; } = Array.Empty<EncodedImageDto>();

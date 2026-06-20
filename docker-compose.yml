@@ -16,6 +16,9 @@ services:
       - ./asset-library/GameData:/assets/GameData:ro
       # The standalone io_object_mu reader (mu.py) -- third-party, mounted not vendored.
       - ./external/io_object_mu:/mu:ro
+      # Live worker code (dev convenience): edit worker/*.py and `docker compose restart api`
+      # to pick it up without a full image rebuild. Remove for a production image.
+      - ./worker:/app/worker:ro
       # Generated catalog + scratch; survives restarts so the catalog is built once.
       - catalog-data:/data
     environment:
@@ -26,6 +29,12 @@ services:
       # Headless rendering: CPU Cycles is reliable without a GPU. Raise samples for quality.
       KSPSV_RENDER_ENGINE: "CYCLES"
       KSPSV_CYCLES_SAMPLES: "48"
+      # First-boot LOD bake controls (see docs/LOD_PHASE1.md). The bake runs once before the API
+      # starts; on a full asset library it touches every part, so use the limit for a quick test.
+      # KSPSV_LOD_LIMIT: "20"       # bake only the first N parts (fast smoke test), 0/unset = all
+      # KSPSV_LOD_SKIP_BAKE: "1"    # skip the bake entirely; the fast route falls back to full-res
+      # KSPSV_LOD_RATIO: "0.5"      # decimate collapse ratio (fraction of polygons kept)
+      # KSPSV_LOD_TEXTURE_MAX: "256"  # longest texture edge in pixels
     healthcheck:
       test: ["CMD", "wget", "-q", "-O-", "http://localhost:8080/health"]
       interval: 15s

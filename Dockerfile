@@ -54,7 +54,8 @@ ENV ASPNETCORE_URLS=http://+:8080 \
     Blender__RenderScriptPath=/app/worker/render_vessel.py \
     Blender__MuReaderPath=/mu \
     Blender__CatalogPath=/data/catalog.json \
-    GAMEDATA_PATH=/assets/GameData
+    GAMEDATA_PATH=/assets/GameData \
+    KSPSV_LOD_DIR=/data/lod
 
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

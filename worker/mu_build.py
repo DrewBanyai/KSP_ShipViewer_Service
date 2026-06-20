@@ -40,6 +40,8 @@ def make_material(name="ksp", color=(0.6, 0.62, 0.65, 1.0)):
         bsdf.inputs["Base Color"].default_value = color
         if "Roughness" in bsdf.inputs:
             bsdf.inputs["Roughness"].default_value = 0.5
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.0
     return mat
 
 
@@ -62,6 +64,19 @@ def build_materials(mu, mu_dir, fallback, texture_override=None):
     override_image = _load_image(texture_override) if texture_override else None
     materials = []
     for mat in getattr(mu, "materials", None) or []:
+        # KSP particle/effect materials (engine plumes, drill dust/rocks) are invisible in-game but
+        # their meshes are present in the .mu; render them fully transparent so they don't appear as
+        # bright opaque quads. Detected by the "Particles" shader family.
+        shader = (getattr(mat, "shaderName", "") or "")
+        if "particle" in shader.lower():
+            eff = bpy.data.materials.new("ksp_effect")
+            eff.use_nodes = True
+            ebsdf = eff.node_tree.nodes.get("Principled BSDF")
+            if ebsdf is not None and "Alpha" in ebsdf.inputs:
+                ebsdf.inputs["Alpha"].default_value = 0.0
+            materials.append(eff)
+            continue
+
         image = override_image
         if image is None:
             main = getattr(mat, "textureProperties", {}).get("_MainTex")
@@ -75,6 +90,15 @@ def build_materials(mu, mu_dir, fallback, texture_override=None):
             continue
 
         image.colorspace_settings.name = "sRGB"
+        # KSP _MainTex (DXT5) packs the SPECULAR map into the alpha channel, which is typically
+        # dark (e.g. mk3 alpha ~0.16). Mark alpha as a separate packed channel so Blender does NOT
+        # premultiply the Base Color RGB by it -- otherwise every part darkens by its alpha and
+        # reads near-black. (The Fast/GLB route avoided this because the glTF export re-encodes the
+        # texture without premultiplied alpha.)
+        try:
+            image.alpha_mode = "CHANNEL_PACKED"
+        except (AttributeError, TypeError):
+            pass
         bmat = bpy.data.materials.new(getattr(mat, "name", "ksp_mat"))
         bmat.use_nodes = True
         tree = bmat.node_tree
@@ -85,6 +109,10 @@ def build_materials(mu, mu_dir, fallback, texture_override=None):
             tree.links.new(bsdf.inputs["Base Color"], tex_node.outputs["Color"])
             if "Roughness" in bsdf.inputs:
                 bsdf.inputs["Roughness"].default_value = 0.6
+            # Kill environment specular: the bright even world otherwise mirrors off smooth curved
+            # parts (engine bells) as a white sheen that swamps the albedo. Matte = albedo-faithful.
+            if "Specular IOR Level" in bsdf.inputs:
+                bsdf.inputs["Specular IOR Level"].default_value = 0.0
         materials.append(bmat)
     return materials
 
@@ -244,6 +272,19 @@ def _build_recursive(muobj, parent_obj, materials, fallback, created, overrides=
                 u, v = uvs[loop.vertex_index]
                 uv_layer.data[loop.index].uv = (u, 1.0 - v)
 
+        # Apply the model's stored vertex normals with smooth shading. KSP models are authored
+        # smooth; without this Blender computes flat per-face normals, so curved parts (the
+        # cylindrical modules here) render faceted and noticeably darker on the Full route. The
+        # Fast/GLB route already looks smooth because Decimate recomputes vertex normals on export.
+        normals = getattr(mesh_data, "normals", None)
+        if normals and len(normals) == len(mesh_data.verts):
+            for poly in mesh.polygons:
+                poly.use_smooth = True
+            try:
+                mesh.normals_split_custom_set_from_vertices([tuple(n) for n in normals])
+            except (RuntimeError, ValueError, TypeError):
+                pass  # fall back to computed normals if the custom-normal API rejects the data
+
         obj = bpy.data.objects.new(muobj.transform.name, mesh)
         created.append(obj)
     else:
@@ -372,29 +413,36 @@ def setup_world_and_light(background):
 
     color = _parse_color(background)
     transparent = color is None and background == "transparent"
+
+    # An even, neutral environment is the DOMINANT light, so parts render at (approximately) their
+    # true albedo -- a flat "product" look where a mid-gray texture reads mid-gray. A uniform world
+    # of strength S makes a Lambertian surface render at albedo*S, so S=1.0 reproduces the texture
+    # colour faithfully. (The previous setup used a few very strong suns, which blew lit faces to
+    # white and left others dark, so no tone map could show the real colour.) With a transparent
+    # film the world lights the scene but does not appear in the background, so this is free fill.
+    ambient = float(os.environ.get("KSPSV_AMBIENT", "1.0"))
     if bg is not None:
-        bg.inputs[0].default_value = (color if color else (0.05, 0.05, 0.06, 1.0))
-        # Ambient fill so faces away from the key light are never fully black.
-        bg.inputs[1].default_value = 1.0
+        bg.inputs[0].default_value = color if color else (1.0, 1.0, 1.0, 1.0)
+        bg.inputs[1].default_value = ambient
     scene.render.film_transparent = transparent
 
-    # Multiple suns from different directions keep every camera angle well lit
-    # (key from above-front, fill from the opposite side, rim from behind/below).
+    # Gentle suns add only subtle form on top of the even ambient; kept low so they never blow out.
+    # Scaled by KSPSV_LIGHT_SCALE for tuning.
+    scale = float(os.environ.get("KSPSV_LIGHT_SCALE", "1.0"))
     suns = (
-        ("Key", (55, 10, 40), 3.5),
-        ("Fill", (-40, 0, -130), 2.0),
-        ("Rim", (110, 0, 200), 1.5),
+        ("Key", (55, 10, 40), 0.5),
+        ("Fill", (-40, 0, -130), 0.25),
     )
     for name, angles, energy in suns:
         light_data = bpy.data.lights.new(name, type="SUN")
-        light_data.energy = energy
+        light_data.energy = energy * scale
         light_data.use_shadow = False  # flat product lighting, no cast shadows
         light = bpy.data.objects.new(name, light_data)
         light.rotation_euler = tuple(math.radians(a) for a in angles)
         bpy.context.collection.objects.link(light)
 
 
-def configure_engine(width, height, fmt="png"):
+def configure_engine(width, height, fmt="png", lod=False):
     scene = bpy.context.scene
 
     # EEVEE Next gives the best look but needs a GPU/GL context, which a headless
@@ -412,18 +460,58 @@ def configure_engine(width, height, fmt="png"):
 
     if scene.render.engine == "CYCLES":
         # CPU device + a low sample count keep headless renders fast and deterministic;
-        # the flat product lighting does not need many samples to converge.
+        # the flat product lighting does not need many samples to converge. Cycles time scales
+        # roughly with sample count, so the fast (LOD) route uses far fewer samples -- this, not
+        # the lighter geometry, is what actually makes a server-side render quicker. Denoising
+        # keeps a low-sample preview clean.
         try:
             scene.cycles.device = "CPU"
-            scene.cycles.samples = max(1, int(os.environ.get("KSPSV_CYCLES_SAMPLES", "48")))
+            default_samples = os.environ.get("KSPSV_CYCLES_SAMPLES", "48")
+            lod_samples = os.environ.get("KSPSV_LOD_CYCLES_SAMPLES", "8")
+            scene.cycles.samples = max(1, int(lod_samples if lod else default_samples))
             scene.cycles.use_denoising = True
         except (AttributeError, TypeError):
             pass
 
+    # Leave a CPU core free for the API. Blender renders in the SAME container as the .NET host;
+    # a CPU Cycles render that grabs every core starves the HTTP server, so /health and new render
+    # requests hang until the render finishes. Cap render threads at (cores - 1) by default, or to
+    # KSPSV_CYCLES_THREADS if set. Applies to whichever engine is active.
+    try:
+        threads_env = os.environ.get("KSPSV_CYCLES_THREADS", "").strip()
+        cores = os.cpu_count() or 2
+        threads = max(1, int(threads_env)) if threads_env else max(1, cores - 1)
+        scene.render.threads_mode = "FIXED"
+        scene.render.threads = threads
+    except (AttributeError, TypeError, ValueError):
+        pass
+
     scene.render.resolution_x = int(width)
     scene.render.resolution_y = int(height)
+    # Fast (LOD) renders at a reduced internal resolution for a quick preview. Render cost scales
+    # ~quadratically with this, so after sample count it is the biggest lever. 50% => 1/4 the
+    # pixels. Tunable via KSPSV_LOD_RESOLUTION_PCT.
+    pct = int(os.environ.get("KSPSV_LOD_RESOLUTION_PCT", "50")) if lod else 100
+    scene.render.resolution_percentage = max(1, min(100, pct))
     scene.render.image_settings.file_format = "WEBP" if fmt == "webp" else "PNG"
     scene.render.image_settings.color_mode = "RGBA"
+
+    # View transform. Blender 4.x defaults to AgX, which darkens/desaturates midtones and makes KSP
+    # parts read greyer/darker than in game. "Standard" is brighter and more albedo-faithful (closer
+    # to KSP's look). Override via KSPSV_VIEW_TRANSFORM (e.g. "AgX", "Khronos PBR Neutral", "Filmic").
+    try:
+        scene.view_settings.view_transform = os.environ.get("KSPSV_VIEW_TRANSFORM", "Standard")
+    except (AttributeError, TypeError):
+        pass
+
+    # Optional exposure lift for the Full route, to brighten its faithfully-dark albedos toward the
+    # lighter Fast/preview look. Applied only when not lod so the already-light Fast route is left
+    # alone. Each +1.0 roughly doubles brightness; KSPSV_FULL_EXPOSURE (stops), default 0 (off).
+    try:
+        scene.view_settings.exposure = 0.0 if lod else float(os.environ.get("KSPSV_FULL_EXPOSURE", "0"))
+    except (AttributeError, TypeError, ValueError):
+        pass
+
     return scene.render.engine
 
 
@@ -439,7 +527,7 @@ def render_views(views, out_dir, mesh_objects, fmt="png", background="transparen
     # A sun aligned with the camera guarantees the geometry facing the lens is lit
     # at every angle; the fixed suns above add shape definition.
     head_data = bpy.data.lights.new("Headlamp", type="SUN")
-    head_data.energy = 3.0
+    head_data.energy = 0.3 * float(os.environ.get("KSPSV_LIGHT_SCALE", "1.0"))
     head_data.use_shadow = False
     headlamp = bpy.data.objects.new("Headlamp", head_data)
     bpy.context.collection.objects.link(headlamp)
@@ -456,18 +544,28 @@ def render_views(views, out_dir, mesh_objects, fmt="png", background="transparen
     return results
 
 
-def assemble(parts, catalog, mu_reader, material, cache=None):
+def assemble(parts, catalog, mu_reader, material, cache=None, lod=False):
     """Place every resolvable part into the current scene.
 
     Returns (mesh_objects, missing, skipped):
       missing - name absent from the catalog entirely.
-      skipped - in the catalog but no loadable .mu model (e.g. legacy .DAE/.mbm).
+      skipped - in the catalog but no loadable model.
 
     cache is an optional MuCache shared across parts so identical models parse once.
+
+    When lod is True the fast/low-res path is used: a part is placed from its baked
+    per-part GLB (entry["lod"]["glb"], produced by bake_lod.py) instead of its full .mu
+    models. The GLB already bakes in model offsets, rescale and the base variant in a
+    rest pose, so only the part's vessel-space placement is applied here; per-vessel
+    posing (deployed/servo) and variant texture swaps are intentionally skipped for
+    speed. A part with no baked GLB transparently falls back to its full .mu models, so
+    a vessel still renders even if a few parts were never baked.
     """
     mesh_objects = []
     missing = []
     skipped = []
+    # Per-vessel cache of imported GLB templates, keyed by glb path; repeated parts instance from it.
+    glb_templates = {}
     # Parts that are a parent of another part have something attached below them,
     # so their engine/decoupler shroud should stay visible (KSP shows it then).
     has_children = {p["parent"] for p in parts if p["parent"] != p["index"]}
@@ -514,22 +612,46 @@ def assemble(parts, catalog, mu_reader, material, cache=None):
             servo = {"transform": servo_cfg["transform"], "pos": servo_pos, "rot": servo_rot}
 
         placed_any = False
-        for model in entry["models"]:
-            # The .mu reader only handles .mu; legacy formats are skipped, not fatal.
-            if os.path.splitext(model["path"])[1].lower() != ".mu" or not os.path.isfile(model["path"]):
-                continue
-            child_root, created = load_mu(
-                mu_reader, model["path"], part["name"], material,
-                part.get("deployed", False), hide_names, texture_override, cache, servo,
-            )
-            child_root.parent = part_root
-            # cfg MODEL offset is Unity-space; convert and apply rescale.
-            child_root.matrix_local = (
-                ksp_transform.part_world_matrix(model["position"], [0, 0, 0, 1], [1, 1, 1])
-                @ Matrix.Scale(entry.get("rescale", 1.0), 4)
-            )
+
+        # Fast path: place the part from its baked per-part GLB -- but ONLY for static parts.
+        # A deployable (solar panel/antenna/radiator) or Breaking Ground servo part must keep its
+        # full .mu so the deployed/servo pose can be applied; the flattened GLB has no posable
+        # joints and would render stowed/retracted. Such parts fall through to the full-res path
+        # below, which poses them correctly. They are a small minority, so most of the speedup
+        # (and the LOD asset reuse) is retained.
+        needs_pose = bool(part.get("deployed")) or bool(part.get("servoPosition") and part.get("servoRotation"))
+        lod_glb = _lod_glb_path(entry) if (lod and not needs_pose) else None
+        if lod_glb is not None:
+            try:
+                template = glb_templates.get(lod_glb)
+                if template is None:
+                    template = _import_glb_template(lod_glb, part["name"])
+                    glb_templates[lod_glb] = template
+                created = _instance_glb_template(template, part_root)
+            except Exception:  # noqa: BLE001 - fall back to a plain import if instancing fails
+                glb_root, created = load_glb(lod_glb, part["name"])
+                glb_root.parent = part_root
+                glb_root.matrix_local = Matrix.Identity(4)
             mesh_objects.extend(created)
-            placed_any = True
+            placed_any = bool(created)
+
+        if not placed_any:
+            for model in entry["models"]:
+                # The .mu reader only handles .mu; legacy formats are skipped, not fatal.
+                if os.path.splitext(model["path"])[1].lower() != ".mu" or not os.path.isfile(model["path"]):
+                    continue
+                child_root, created = load_mu(
+                    mu_reader, model["path"], part["name"], material,
+                    part.get("deployed", False), hide_names, texture_override, cache, servo,
+                )
+                child_root.parent = part_root
+                # cfg MODEL offset is Unity-space; convert and apply rescale.
+                child_root.matrix_local = (
+                    ksp_transform.part_world_matrix(model["position"], [0, 0, 0, 1], [1, 1, 1])
+                    @ Matrix.Scale(entry.get("rescale", 1.0), 4)
+                )
+                mesh_objects.extend(created)
+                placed_any = True
 
         if not placed_any:
             skipped.append(part["name"])
@@ -548,13 +670,175 @@ def render_request(parts, settings, catalog, mu_reader, material, out_dir, cache
     settings = settings or {}
     fmt = settings.get("format", "png")
     background = settings.get("background", "transparent")
-    configure_engine(settings.get("width", 512), settings.get("height", 512), fmt)
+    lod = bool(settings.get("lod"))
+    configure_engine(settings.get("width", 512), settings.get("height", 512), fmt, lod)
 
-    mesh_objects, missing, skipped = assemble(parts, catalog, mu_reader, material, cache)
+    import time
+    t0 = time.perf_counter()
+    mesh_objects, missing, skipped = assemble(parts, catalog, mu_reader, material, cache, lod)
+    assemble_sec = time.perf_counter() - t0
     result = {"views": [], "missingParts": missing, "skippedParts": skipped, "error": None}
     if not mesh_objects:
         return result
 
     views = settings.get("views") or DEFAULT_VIEWS
+    t1 = time.perf_counter()
     result["views"] = render_views(views, out_dir, mesh_objects, fmt, background)
+    render_sec = time.perf_counter() - t1
+    # Per-phase timing so the bottleneck (asset load vs Cycles render) is visible. The C# pool
+    # swallows non-sentinel worker stdout, so we also append a line to a readable log file
+    # (KSPSV_TIMING_LOG, default /tmp/kspsv_timings.log): `docker compose exec api cat <that file>`.
+    line = (f"KSPSV-TIMING lod={int(lod)} parts={len(parts)} views={len(views)} "
+            f"assemble={assemble_sec:.1f}s render={render_sec:.1f}s")
+    print(line, flush=True)
+    try:
+        with open(os.environ.get("KSPSV_TIMING_LOG", "/tmp/kspsv_timings.log"), "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+    result["timing"] = {"assembleSec": round(assemble_sec, 2), "renderSec": round(render_sec, 2)}
     return result
+
+
+
+# --- Low-res (LOD) support ---------------------------------------------------------------------
+# A baked per-part GLB (see bake_lod.py) is a decimated, small-texture copy of a part's default
+# appearance. The fast render route and the future browser model export both consume these.
+
+def _lod_glb_path(entry):
+    """Return the on-disk GLB path for a catalog entry's baked LOD, or None.
+
+    None when the part was never baked (e.g. legacy formats with no loadable .mu) or the file
+    is missing, so callers can fall back to the full-resolution models.
+    """
+    lod = entry.get("lod") if isinstance(entry, dict) else None
+    glb = lod.get("glb") if isinstance(lod, dict) else None
+    return glb if glb and os.path.isfile(glb) else None
+
+
+def _ensure_gltf_addon():
+    """Make sure Blender's bundled glTF I/O add-on is registered.
+
+    It ships enabled by default, but read_factory_settings (run per job/part) can reset add-on
+    state, so we re-enable it defensively before every import/export. enable() is idempotent and
+    cheap relative to reading a model, so calling it each time is safe.
+    """
+    try:
+        import addon_utils
+        addon_utils.enable("io_scene_gltf2", default_set=False, persistent=True)
+    except Exception:  # noqa: BLE001 - if it is already built in, the ops still work
+        pass
+
+
+def load_glb(filepath, name):
+    """Import a baked per-part GLB and return (root_empty, [mesh_objects]).
+
+    The GLB was exported from Blender space with the default +Y-up convention; Blender's glTF
+    importer converts it straight back, so the round-trip reproduces the original Blender-space
+    pose. Imported top-level objects are parented (identity parent-inverse) under a fresh empty
+    so the caller can place the whole part with a single matrix, exactly like a .mu child root.
+    """
+    _ensure_gltf_addon()
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=filepath)
+    imported = [o for o in bpy.data.objects if o not in before]
+
+    root = bpy.data.objects.new(name, None)
+    bpy.context.collection.objects.link(root)
+
+    mesh_objects = []
+    for obj in imported:
+        if obj.parent is None:
+            # Leave matrix_basis untouched and parent-inverse identity so the object keeps its
+            # in-GLB local pose: world = root.matrix_world @ obj.matrix_local.
+            obj.parent = root
+            obj.matrix_parent_inverse = Matrix.Identity(4)
+        if obj.type == "MESH":
+            mesh_objects.append(obj)
+    return root, mesh_objects
+
+
+def _import_glb_template(filepath, name):
+    """Import a GLB ONCE and return it as an inert template: (root_empty, [all_objects]).
+
+    The template's objects are unlinked from the scene so they never render; per-vessel instances
+    are cheaply duplicated from it (sharing mesh data) by _instance_glb_template. This avoids paying
+    Blender's glTF import-operator cost once per repeated part on a vessel.
+    """
+    _ensure_gltf_addon()
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=filepath)
+    imported = [o for o in bpy.data.objects if o not in before]
+
+    root = bpy.data.objects.new(name + "_tmpl", None)
+    for obj in imported:
+        if obj.parent is None:
+            obj.parent = root
+            obj.matrix_parent_inverse = Matrix.Identity(4)
+
+    all_objs = [root] + imported
+    for obj in all_objs:
+        for coll in list(obj.users_collection):
+            coll.objects.unlink(obj)   # inert: present in bpy.data, absent from the render
+    return root, all_objs
+
+
+def _instance_glb_template(template, part_root):
+    """Duplicate an imported GLB template (sharing mesh data), link the copies into the scene and
+    parent them under part_root. Returns the duplicated [mesh_objects]. Much cheaper than a fresh
+    glTF import, so repeated parts on a vessel are imported once and instanced thereafter."""
+    root_tmpl, all_objs = template
+    mapping = {}
+    meshes = []
+    for obj in all_objs:
+        dup = obj.copy()                       # shares obj.data (mesh) -> no geometry copy
+        bpy.context.collection.objects.link(dup)
+        mapping[obj] = dup
+        if dup.type == "MESH":
+            meshes.append(dup)
+    # Rebuild the internal hierarchy among the duplicates, preserving each local pose.
+    for obj, dup in mapping.items():
+        if obj.parent in mapping:
+            dup.parent = mapping[obj.parent]
+            dup.matrix_parent_inverse = obj.matrix_parent_inverse.copy()
+        else:
+            dup.parent = None
+    root_dup = mapping[root_tmpl]
+    root_dup.parent = part_root
+    root_dup.matrix_local = Matrix.Identity(4)
+    return meshes
+
+
+def build_part_isolated(entry, mu_reader, material, cache=None):
+    """Build one catalog entry's models at the part origin, returning (root, [mesh_objects]).
+
+    Used by the LOD baker. Mirrors the per-part placement in assemble() but in isolation: it
+    applies each model's cfg offset + rescale and hides the base variant's disabled geometry, in
+    a rest pose (no deployed/servo posing, no explicit-variant texture swap). Returns (None, [])
+    when the part has no loadable .mu model (e.g. legacy .DAE), so it has no LOD.
+    """
+    part_root = bpy.data.objects.new("part", None)
+    bpy.context.collection.objects.link(part_root)
+
+    base_variant = entry.get("baseVariant")
+    hide = set((entry.get("variantHidden") or {}).get(base_variant, [])) if base_variant else set()
+    hide_names = hide or None
+
+    mesh_objects = []
+    for model in entry.get("models", []):
+        if os.path.splitext(model["path"])[1].lower() != ".mu" or not os.path.isfile(model["path"]):
+            continue
+        child_root, created = load_mu(
+            mu_reader, model["path"], "model", material,
+            False, hide_names, None, cache, None,
+        )
+        child_root.parent = part_root
+        child_root.matrix_local = (
+            ksp_transform.part_world_matrix(model["position"], [0, 0, 0, 1], [1, 1, 1])
+            @ Matrix.Scale(entry.get("rescale", 1.0), 4)
+        )
+        mesh_objects.extend(created)
+
+    if not mesh_objects:
+        return None, []
+    return part_root, mesh_objects

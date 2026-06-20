@@ -77,6 +77,6 @@ namespace KspShipViewer.Api.Rendering
         /// Opaque version of the render pipeline, mixed into the cache key. Bump it whenever a code
         /// change alters rendered output so previously cached images are no longer served.
         /// </summary>
-        public string RendererVersion { get; set; } = "3";
+        public string RendererVersion { get; set; } = "4";
     }
 }

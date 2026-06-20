@@ -83,7 +83,7 @@
     <h2>Request</h2>
 
     <label>API base URL</label>
-    <input id="apiBase" type="text" value="http://localhost:8080" />
+    <input id="apiBase" type="text" value="http://127.0.0.1:8080" />
 
     <label>Vessel file (drag &amp; drop or click)</label>
     <div id="drop" class="drop">Drop a vessel <code>.txt</code> / craft file here, or click to browse</div>
@@ -127,6 +127,10 @@
       <div><label>Background</label><input id="background" type="text" value="transparent" /></div>
       <div><label>Wait (s)</label><input id="wait" type="number" value="60" min="0" max="60" /></div>
     </div>
+
+    <label class="chip" style="display:inline-flex; align-items:center; gap:6px; margin-bottom:10px;">
+      <input id="fast" type="checkbox"> Fast (low-res LOD) — quicker, lower fidelity
+    </label>
 
     <button id="go" disabled>Render vessel</button>
     <div class="status" id="status"></div>
@@ -180,27 +184,40 @@ function buildQuery() {
 
 // --- submit + async job handling -------------------------------------------------------------
 goBtn.addEventListener("click", run);
+// A live elapsed-time ticker so "submitting" vs "actually rendering vs wedged" is visible.
+let _progTimer = null;
+function startProgress(label, t0) {
+  stopProgress();
+  const tick = () => setStatus(`${label} — ${((performance.now() - t0) / 1000).toFixed(0)}s elapsed`, "info");
+  tick();
+  _progTimer = setInterval(tick, 1000);
+}
+function stopProgress() { if (_progTimer) { clearInterval(_progTimer); _progTimer = null; } }
+
 async function run() {
   const base = $("apiBase").value.replace(/\/+$/, "");
   goBtn.disabled = true; metaEl.innerHTML = ""; outEl.innerHTML = "";
-  setStatus("Submitting render…", "info");
   const t0 = performance.now();
+  startProgress("Submitting render…", t0);
   try {
-    let res = await fetch(`${base}/v1/vessels/render?${buildQuery()}`, {
+    const route = $("fast").checked ? "/v1/vessels/render/fast" : "/v1/vessels/render";
+    let res = await fetch(`${base}${route}?${buildQuery()}`, {
       method: "POST", headers: { "Content-Type": "text/plain" }, body: $("body").value,
     });
 
     // 202 => queued; poll the job until it finishes (or fails).
     if (res.status === 202) {
       const job = await res.json();
-      setStatus(`Queued (job ${job.jobId}) — polling…`, "info");
+      startProgress(`Rendering — job ${job.jobId}`, t0);
       res = await pollJob(base, job.jobId);
     }
 
     const ms = Math.round(performance.now() - t0);
+    stopProgress();
     if (!res.ok) return await showError(res, ms);
     await showResult(res, base, ms);
   } catch (err) {
+    stopProgress();
     setStatus(`Network error: ${err.message}. Is the API at ${base} reachable, and is this origin allowed by CORS?`, "err");
   } finally {
     refreshGo();
@@ -209,10 +226,10 @@ async function run() {
 
 async function pollJob(base, jobId) {
   // Long-poll the status endpoint; it returns 200 (done) or 202 (still running).
-  for (let i = 0; i < 60; i++) {
+  // The startProgress ticker keeps the elapsed time updating between polls.
+  for (let i = 0; i < 120; i++) {
     const res = await fetch(`${base}/v1/jobs/${encodeURIComponent(jobId)}?wait=10`);
     if (res.status !== 202) return res;
-    setStatus(`Rendering… (poll ${i + 1})`, "info");
   }
   throw new Error("Timed out waiting for the render job.");
 }

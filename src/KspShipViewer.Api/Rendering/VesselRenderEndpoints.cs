@@ -23,8 +23,20 @@ namespace KspShipViewer.Api.Rendering
         public static IEndpointRouteBuilder MapVesselRenderEndpoints(
             this IEndpointRouteBuilder routes, string? rateLimiterPolicy = null)
         {
-            var submit = routes.MapPost("/v1/vessels/render", SubmitAsync)
+            // Full-resolution render: parts are drawn from their .mu models.
+            var submit = routes.MapPost("/v1/vessels/render",
+                    (HttpRequest request, IJobStore jobStore, IVesselRenderCache cache,
+                        ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+                        => SubmitAsync(request, jobStore, cache, loggerFactory, cancellationToken, lod: false))
                 .WithName("RenderVessel")
+                .WithTags("Vessels");
+
+            // Fast render: parts are drawn from their baked low-res GLBs when available.
+            var submitFast = routes.MapPost("/v1/vessels/render/fast",
+                    (HttpRequest request, IJobStore jobStore, IVesselRenderCache cache,
+                        ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+                        => SubmitAsync(request, jobStore, cache, loggerFactory, cancellationToken, lod: true))
+                .WithName("RenderVesselFast")
                 .WithTags("Vessels");
 
             routes.MapGet("/v1/jobs/{jobId}", GetJobAsync)
@@ -33,21 +45,26 @@ namespace KspShipViewer.Api.Rendering
 
             // Throttle only submissions; polling for an existing job stays unthrottled.
             if (!string.IsNullOrWhiteSpace(rateLimiterPolicy))
+            {
                 submit.RequireRateLimiting(rateLimiterPolicy);
+                submitFast.RequireRateLimiting(rateLimiterPolicy);
+            }
 
             return routes;
         }
 
         /// <summary>
         /// Parses the vessel, queues a render job, and either returns 202 with a poll URL or (when
-        /// <c>?wait=</c> is given and the job finishes in time) the rendered result inline.
+        /// <c>?wait=</c> is given and the job finishes in time) the rendered result inline. When
+        /// <paramref name="lod"/> is true the worker renders from per-part low-res GLBs (fast route).
         /// </summary>
         private static async Task<IResult> SubmitAsync(
             HttpRequest request,
             IJobStore jobStore,
             IVesselRenderCache cache,
             ILoggerFactory loggerFactory,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool lod)
         {
             var logger = loggerFactory.CreateLogger("VesselRender");
 
@@ -73,7 +90,7 @@ namespace KspShipViewer.Api.Rendering
             if (job.Parts.Count == 0)
                 return Results.BadRequest(new { message = "The vessel contains no PART nodes." });
 
-            var options = RenderOptionsBinder.FromQuery(request.Query);
+            var options = RenderOptionsBinder.FromQuery(request.Query, lod);
 
             // A valid cache hit returns the image immediately (200), skipping the queue entirely.
             var cached = cache.TryGet(job, options);

@@ -23,8 +23,9 @@ import ksp_cfg
 # Bump whenever the per-part entry shape changes (new fields, semantics) so a catalog
 # built by older code is detected as stale and rebuilt. v2 added Breaking Ground servo
 # metadata; v3 reduced it to just the moving transform name (the pose now comes from the
-# save's servoTransformPosition/Rotation).
-SCHEMA_VERSION = 3
+# save's servoTransformPosition/Rotation); v4 added the optional "lod" pointer that
+# bake_lod.py writes (a per-part low-res GLB for the fast render route), absent until baked.
+SCHEMA_VERSION = 4
 
 # KSP ships .dds replacements for legacy textures; prefer it, then common formats.
 _TEXTURE_EXTS = (".dds", ".png", ".tga", ".jpg", ".jpeg", ".tif", ".tiff")

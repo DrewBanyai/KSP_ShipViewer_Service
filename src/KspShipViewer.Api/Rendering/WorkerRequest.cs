@@ -48,6 +48,7 @@ namespace KspShipViewer.Api.Rendering
                     Height = options.Height,
                     Format = options.Format.ToString().ToLowerInvariant(),
                     Background = options.Background,
+                    Lod = options.Lod,
                     Views = cameras.Select(c => new WorkerView
                     {
                         Name = c.Name,
@@ -86,6 +87,10 @@ namespace KspShipViewer.Api.Rendering
         public int Height { get; set; }
         public string Format { get; set; } = "png";
         public string Background { get; set; } = "transparent";
+
+        /// <summary>When true the worker renders from per-part low-res GLBs (fast route).</summary>
+        public bool Lod { get; set; }
+
         public List<WorkerView> Views { get; set; } = new();
     }
 
